@@ -45,6 +45,16 @@
           <input type="text" id="f-brand" placeholder="e.g. ILIA Beauty">
         </div>
 
+        <div class="fld">
+          <label>Brand Logo <span class="opt">(optional — shown on the content brief's cover, and used to help match brand colors)</span></label>
+          <input type="file" id="f-logo-input" accept="image/*" style="display:none">
+          <div id="logo-empty" style="border:1px dashed var(--border, #30363d);border-radius:8px;padding:10px;text-align:center;cursor:pointer;font-size:13px;color:#8b949e" onclick="document.getElementById('f-logo-input').click()">Click to upload a logo image</div>
+          <div id="logo-preview" class="hidden" style="display:flex;align-items:center;gap:10px;margin-top:6px">
+            <img id="logo-preview-img" style="max-height:48px;max-width:120px;border-radius:4px;background:#fff;padding:4px" alt="Logo preview">
+            <button type="button" class="file-remove" id="logo-remove" title="Remove">✕</button>
+          </div>
+        </div>
+
         <div class="form-row">
           <div class="fld">
             <label>Brand Instagram <span class="opt">(optional)</span></label>
@@ -148,6 +158,7 @@
   </div>
 
 </div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

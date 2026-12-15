@@ -59,9 +59,13 @@ Use [PLACEHOLDER] format for any values not found in the provided materials.`;
 
 const BRIEF_PROMPT = `You are a visual content brief designer for Agency Eight, an influencer marketing agency. Create a complete, professional content brief as a self-contained HTML file based on the provided brand materials.
 
-Read the materials carefully — use the actual brand voice, colors, product details, and messaging from the materials.
+Read the materials carefully — use the actual brand voice, colors, product details, and messaging from the materials. If a brand logo image is included among the materials, use its actual colors for the brand color palette instead of inferring one.
 
 Output ONLY the complete HTML file. Start directly with <!DOCTYPE html>. Do not include any explanation before or after the HTML.
+
+LOGO: If a brand logo image was provided in the materials, include it in the COVER section as
+<img src="{{BRAND_LOGO}}" alt="[Brand] logo" style="max-height:64px;max-width:220px;object-fit:contain;background:#fff;border-radius:6px;padding:8px;margin-bottom:16px">
+placed above the brand name heading. Use the literal text {{BRAND_LOGO}} as the src — it gets replaced with the real image afterward, so do not substitute anything else there. If no logo was provided, skip this entirely and use the cover design described below instead.
 
 BRIEF STRUCTURE — 11 sections as a scrollable single-page document:
 
@@ -89,8 +93,9 @@ DESIGN:
 // ── State ─────────────────────────────────────────────────────────────────────
 
 const API_URL   = 'https://api.anthropic.com/v1/messages';
-const MODEL     = 'claude-sonnet-4-6';
-let uploadedFiles = [];
+const MODEL     = 'claude-sonnet-5-5';
+let uploadedFiles    = [];
+let brandLogoDataUrl = null;   // data: URL of the uploaded logo image, or null
 let lastOutreachText     = '';
 let lastOutreachBrand    = '';
 let lastOutreachMessages = [];
@@ -216,6 +221,30 @@ function formatBytes(b) {
   return (b / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+// ── Logo upload ───────────────────────────────────────────────────────────────
+
+function handleLogoFile(file) {
+  if (!file || !file.type.startsWith('image/')) {
+    alert('Please upload an image file (PNG, JPG, SVG, etc.).');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = e => {
+    brandLogoDataUrl = e.target.result;
+    document.getElementById('logo-preview-img').src = brandLogoDataUrl;
+    document.getElementById('logo-empty').classList.add('hidden');
+    document.getElementById('logo-preview').classList.remove('hidden');
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearLogo() {
+  brandLogoDataUrl = null;
+  document.getElementById('f-logo-input').value = '';
+  document.getElementById('logo-empty').classList.remove('hidden');
+  document.getElementById('logo-preview').classList.add('hidden');
+}
+
 // ── Build user message ────────────────────────────────────────────────────────
 
 function buildUserMessage(mode) {
@@ -260,11 +289,18 @@ function buildUserMessage(mode) {
     instruction += '\n\n--- CAMPAIGN DETAILS ---\n' + details.join('\n');
   }
 
-  if (uploadedFiles.length === 0 && details.length === 0) return null;
+  if (uploadedFiles.length === 0 && details.length === 0 && !(mode === 'brief' && brandLogoDataUrl)) return null;
 
   const blocks = [];
   for (const f of pdfFiles) {
     blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: f.content } });
+  }
+  if (mode === 'brief' && brandLogoDataUrl) {
+    const match = brandLogoDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (match) {
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } });
+      instruction += '\n\n(A brand logo image is attached above — use it for the cover per the LOGO instructions, and infer the brand color palette from it.)';
+    }
   }
   blocks.push({ type: 'text', text: instruction });
   return blocks;
@@ -329,7 +365,12 @@ async function generateBrief() {
   try {
     const html  = await callClaude(BRIEF_PROMPT, userMsg, 16000);
     const brand = document.getElementById('f-brand').value.trim() || 'Brand';
-    const clean = html.replace(/^```html\s*/i, '').replace(/\s*```$/, '').trim();
+    let clean = html.replace(/^```html\s*/i, '').replace(/\s*```$/, '').trim();
+    // Swap in the real logo image (Claude only ever writes the literal
+    // {{BRAND_LOGO}} token, never the actual base64 data, per the prompt) —
+    // if somehow no logo was uploaded but the token slipped through anyway,
+    // drop it rather than leave a broken image icon on the brief.
+    clean = brandLogoDataUrl ? clean.split('{{BRAND_LOGO}}').join(brandLogoDataUrl) : clean.split('{{BRAND_LOGO}}').join('');
     showBriefDownload(clean, brand);
   } catch (e) {
     showError(e.message);
@@ -580,21 +621,60 @@ function parseOneMessage(text, fallbackNum, fallbackName) {
 // ── Render: content brief download ───────────────────────────────────────────
 
 function showBriefDownload(html, brand) {
-  const slug     = brand.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_]/g, '');
-  const filename = slug + '_Content_Brief.html';
-  const blob     = new Blob([html], { type: 'text/html' });
-  const url      = URL.createObjectURL(blob);
+  const slug         = brand.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_]/g, '');
+  const htmlFilename = slug + '_Content_Brief.html';
+  const pdfFilename  = slug + '_Content_Brief.pdf';
+  const blob         = new Blob([html], { type: 'text/html' });
+  const url          = URL.createObjectURL(blob);
 
   const container = document.getElementById('messages-container');
   container.innerHTML = `
     <div class="brief-card">
       <div class="brief-icon">📄</div>
-      <div class="brief-name">${esc(filename)}</div>
-      <div class="brief-sub">Your content brief is ready. Download and open in any browser, or upload to Google Drive and share the link with creators.</div>
-      <a class="btn-download" href="${url}" download="${filename}">⬇ Download Brief</a>
+      <div class="brief-name">${esc(slug)}_Content_Brief</div>
+      <div class="brief-sub">Your content brief is ready. Download the PDF to send as-is, or the HTML version to upload to Google Drive and share the link with creators.</div>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button type="button" class="btn-download" id="btn-download-pdf">⬇ Download as PDF</button>
+        <a class="btn-download" href="${url}" download="${htmlFilename}" style="background:transparent;border:1px solid var(--red,#ca0000);color:var(--red,#ca0000)">⬇ Download as HTML</a>
+      </div>
     </div>`;
 
+  document.getElementById('btn-download-pdf').addEventListener('click', e => {
+    downloadBriefPdf(html, pdfFilename, e.target);
+  });
+
   showResults('Content Brief — ' + brand, 'Ready to download');
+}
+
+// Renders the brief in a hidden iframe (so its own inline <style> actually
+// applies, unlike setting innerHTML on a plain div) and converts that
+// rendered page to a real PDF with html2pdf.js — this is a static GitHub
+// Pages site with no backend, so this has to happen entirely in the browser.
+function downloadBriefPdf(html, filename, btn) {
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Preparing PDF…';
+
+  const iframe = document.createElement('iframe');
+  iframe.style.cssText = 'position:fixed;left:-99999px;top:0;width:900px;height:1px;border:0';
+  document.body.appendChild(iframe);
+
+  const cleanup = () => { document.body.removeChild(iframe); btn.disabled = false; btn.textContent = originalText; };
+
+  iframe.onload = () => {
+    const opt = {
+      margin: [0.4, 0.4],
+      filename,
+      image: { type: 'jpeg', quality: 0.95 },
+      html2canvas: { scale: 2, useCORS: true, windowWidth: 900 },
+      jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' },
+      pagebreak: { mode: ['css', 'legacy'] },
+    };
+    html2pdf().set(opt).from(iframe.contentDocument.body).save()
+      .then(cleanup)
+      .catch(e => { cleanup(); alert('Error creating PDF: ' + e.message); });
+  };
+  iframe.srcdoc = html;
 }
 
 // ── UI state ──────────────────────────────────────────────────────────────────
@@ -646,6 +726,11 @@ function bindAll() {
   zone.addEventListener('dragover',   e => { e.preventDefault(); zone.classList.add('drag-over'); });
   zone.addEventListener('dragleave',  () => zone.classList.remove('drag-over'));
   zone.addEventListener('drop',       e => { e.preventDefault(); zone.classList.remove('drag-over'); handleFiles(e.dataTransfer.files); });
+
+  // Logo upload
+  const logoInput = document.getElementById('f-logo-input');
+  logoInput.addEventListener('change', () => handleLogoFile(logoInput.files[0]));
+  document.getElementById('logo-remove').addEventListener('click', e => { e.stopPropagation(); clearLogo(); });
 
   // Settings
   document.getElementById('btn-settings').addEventListener('click', () => {
