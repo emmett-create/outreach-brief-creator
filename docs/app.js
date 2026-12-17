@@ -330,7 +330,16 @@ async function callClaude(systemPrompt, userMessage, maxTokens) {
     throw new Error(err?.error?.message || `API error ${resp.status}`);
   }
   const data = await resp.json();
-  return data.content[0].text;
+  // Claude Sonnet 5.5 can decide on its own to think before answering, which
+  // puts a thinking block first in content[] — content[0] is then that block
+  // (no .text field), not the real answer. Find the actual text block(s)
+  // instead of assuming position 0, and join them in case there's more than
+  // one. Found 2026-12-17 (Mackenzie Baker, Glossier): this surfaced as a
+  // "Cannot read properties of undefined (reading 'split')" crash downstream,
+  // since content[0].text silently returned undefined instead of throwing here.
+  const textBlocks = (data.content || []).filter(block => block.type === 'text');
+  if (!textBlocks.length) throw new Error('Claude returned no text content — try again.');
+  return textBlocks.map(block => block.text).join('\n');
 }
 
 // ── Generate ──────────────────────────────────────────────────────────────────
